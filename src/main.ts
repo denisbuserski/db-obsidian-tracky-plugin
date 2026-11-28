@@ -15,26 +15,32 @@ import {
 	TAG_PROGRESS,
 	TAG_DONE,
 	TAG_ARCHIVE,
+	TAG_BACKLOG,
 	TAG_STAGE,
 	TEMPLATE_CONTENT,
+	ARCHIVE_BASE,
+	ARCHIVE_BASE_CONTENT,
 	COLUMNS,
 	DOW_NAMES
 } from './constants';
+import {TrackyTask} from "./task";
 
 
-interface TrackyTask {
-	file: TFile;
-	status: string;
-	priority: string;
-	date: string;
-	dow: string;
-	tags: string[];
-	stage: number;
-	description: string;
-}
-
-// Returns the column index (0=TO DO, 1=IN PROGRESS, 2=DONE) or -1 if not a valid task.
-// If status and tag disagree, the lower stage wins.
+/**
+ * Works out which dashboard column a task belongs in.
+ *
+ * Both the status property and the tag can place a task. If they disagree, the lower stage wins,
+ * so a task is never shown further along than either source says.
+ *
+ * Returns -1 when the task is not a valid board task - The status is not one of the known values,
+ * or the task has none of the to-do, in-progress, or done tags. Such tasks are left off the board.
+ *
+ * Example: status "Done" with tag "#tracky-task-to-do" gives 0 (TO DO).
+ *
+ * @param status The task's tracky.task-status value.
+ * @param tags The task's tags, lowercased and with the leading "#".
+ * @returns 0 (TO DO), 1 (IN PROGRESS), 2 (DONE), or -1 if the task is not valid.
+ */
 function getStage(status: string, tags: string[]): number {
 	const statusStage = STATUS_STAGE[status];
 	const tagStages: number[] = [];
@@ -51,8 +57,19 @@ function getStage(status: string, tags: string[]): number {
 	return Math.min(statusStage, ...tagStages);
 }
 
-
-// Converts date "2026-11-30" to "Mon". Non-date values (e.g. an old "Mon") are shown as-is.
+/**
+ * Converts a date string to its short weekday name.
+ *
+ * Only the first 10 characters ("YYYY-MM-DD") are used, so a value with a time suffix still
+ * works. Values that are not dates, such as the old "Mon", are returned unchanged. Impossible
+ * dates such as "2026-02-31" are not rejected. JavaScript rolls them over to the next valid date,
+ * so the weekday of that date is returned.
+ *
+ * Example: "2026-11-30" -> "Mon"
+ *
+ * @param value A date string in "YYYY-MM-DD" format.
+ * @returns The weekday from DOW_NAMES ("Mnn" to "Sun"), or 'value' if it cannot be parsed.
+ */
 function toDayOfWeek(value: string): string {
 	const parts = value.slice(0, 10).split("-"); // "2026-12-01" -> ["2026", "12", "01"]
 	if (parts.length !== 3) {
@@ -60,7 +77,7 @@ function toDayOfWeek(value: string): string {
 	}
 
 	const year = Number(parts[0]);
-	const month = Number(parts[1]); // 1 to 12
+	const month = Number(parts[1]);
 	const day = Number(parts[2]);
 
 	const date = new Date(year, month - 1, day);
@@ -71,9 +88,19 @@ function toDayOfWeek(value: string): string {
 	return DOW_NAMES[date.getDay()] ?? value;
 }
 
-// Red when the date is overdue, today, or at most 3 days from today.
-// Monday + 3 days = Thursday is red; Friday is not.
-function isUrgent(value: string): boolean {
+/**
+ * Returns true when a task's mandatory date is urgent: overdue, due today,
+ * or due within the next 3 days. The day count is calendar days, not 24-hour periods,
+ * so it stays correct across daylight saving time changes. A value that is not a valid date
+ * returns false.
+ *
+ * Example: If today is Monday, a Thursday deadline is urgent (3 days left), and a
+ * Friday deadline is not (4 days left).
+ *
+ * @param value A date string in "YYYY-MM-DD" format.
+ * @returns True if the deadline is at most 3 days away (including overdue), otherwise false.
+ */
+function isDueSoon(value: string): boolean {
 	const parts = value.slice(0, 10).split("-");
 	if (parts.length !== 3) {
 		return false;
@@ -89,7 +116,7 @@ function isUrgent(value: string): boolean {
 	}
 
 	const today = new Date();
-	today.setHours(0, 0, 0, 0);                    // today at midnight
+	today.setHours(0, 0, 0, 0); // Today at midnight
 
 	const msPerDay = 24 * 60 * 60 * 1000;
 	const daysLeft = Math.round((deadline.getTime() - today.getTime()) / msPerDay);
@@ -126,38 +153,45 @@ class TrackyView extends ItemView {
 		board.style.gap = "16px";
 		board.style.alignItems = "start";
 
-        const tasks = this.plugin.getWorkTasks();
+        const tasks = this.plugin.getBoardTasks();
 
-        for (const col of COLUMNS) {
-            const colEl = board.createDiv("tracky-column");
-			const stage = COLUMNS.indexOf(col);
+        for (const column of COLUMNS) {
+            const columnElement = board.createDiv("tracky-column");
+			const stage = COLUMNS.indexOf(column);
 
-			colEl.addEventListener("dragover", (e) => {
+			columnElement.addEventListener("dragover", (e) => {
 				e.preventDefault();
-				colEl.addClass("tracky-drop");
+				columnElement.addClass("tracky-drop");
 			});
-
-			colEl.addEventListener("dragleave", (e) => {
-				if (!colEl.contains(e.relatedTarget as Node)) {
-					colEl.removeClass("tracky-drop");
+			columnElement.addEventListener("dragleave", (e) => {
+				if (!columnElement.contains(e.relatedTarget as Node)) {
+					columnElement.removeClass("tracky-drop");
+				}
+			});
+			columnElement.addEventListener("drop", async (e) => {
+				e.preventDefault();
+				columnElement.removeClass("tracky-drop");
+				const path = e.dataTransfer?.getData("text/plain");
+				const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
+				if (file instanceof TFile) {
+					await this.plugin.setTaskColumn(file, stage);
 				}
 			});
 
-			colEl.addEventListener("drop", async (e) => {
-				e.preventDefault();
-				colEl.removeClass("tracky-drop");
-				const path = e.dataTransfer?.getData("text/plain");
-				const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
-				if (file instanceof TFile) await this.plugin.moveToColumn(file, stage);
+			const items = tasks.filter((t) => t.stage === COLUMNS.indexOf(column));
+
+            const head = columnElement.createDiv("tracky-column-header");
+            head.createSpan({ text: column.title });
+            head.createSpan({
+				text: String(items.length),
+				cls: "tracky-count"
 			});
-			const items = tasks.filter((t) => t.stage === COLUMNS.indexOf(col));
-            const head = colEl.createDiv("tracky-column-header");
-            head.createSpan({ text: col.title });
-            head.createSpan({ text: String(items.length), cls: "tracky-count" });
-            const list = colEl.createDiv("tracky-cards");
+
+            const list = columnElement.createDiv("tracky-cards");
             for (const t of items) {
                 const card = list.createDiv("tracky-card");
 				card.setAttr("draggable", "true");
+				card.addEventListener("click", () => this.app.workspace.getLeaf("tab").openFile(t.file)); // Open the task, if you click it from the dashboard
 				card.addEventListener("dragstart", (e) => {
 					e.dataTransfer?.setData("text/plain", t.file.path);
 					card.addClass("tracky-dragging");
@@ -205,7 +239,7 @@ class TrackyView extends ItemView {
 		if (kind === "priority" || kind === "status") {
 			const key = value.toLowerCase().replace(/_/g, "-");
 			v.addClass("tracky-pill", `tracky-${kind}-${key}`);
-		} else if (kind === "date" && isUrgent(value)) {
+		} else if (kind === "date" && isDueSoon(value)) {
 			v.addClass("tracky-pill", "tracky-date-urgent");
 		}
 	}
@@ -225,21 +259,16 @@ export default class TrackyPlugin extends Plugin {
 
 		this.app.workspace.onLayoutReady(async () => {
 			await this.ensureStructure();
-			for (const file of [...this.filesIn(BACKLOG), ...this.filesIn(WORK)]) {
-				await this.syncDow(file);
+			for (const file of [...this.listMarkdownFiles(BACKLOG), ...this.listMarkdownFiles(WORK)]) {
+				await this.syncDayOfWeek(file);
 			}
 
-			await this.processBacklog();
 			await this.checkArchive();
 			this.refreshViews();
 
 			this.registerEvent(this.app.metadataCache.on("changed", async (file) => {
 				if (file.path.startsWith(ROOT + "/")) {
-					await this.syncDow(file);
-				}
-
-				if (file.path.startsWith(BACKLOG + "/")) {
-					await this.moveIfReady(file);
+					await this.syncDayOfWeek(file);
 				}
 
 				this.refreshViews();
@@ -249,7 +278,7 @@ export default class TrackyPlugin extends Plugin {
 			this.registerEvent(this.app.vault.on("delete", () => this.refreshViews()));
 			this.registerEvent(this.app.vault.on("rename", () => this.refreshViews()));
 
-			// Archive scheduler: Check every minute
+			// Archive scheduler: Checks every minute
 			this.registerInterval(window.setInterval(() => this.checkArchive(), 60 * 1000));
 		});
 	}
@@ -270,7 +299,11 @@ export default class TrackyPlugin extends Plugin {
 		});
 	}
 
-    // ---------- Structure ----------
+
+	/** Structure
+	 * Runs on startup. Creates the Tracky folders and files if they are missing,
+	 * then registers the property types. Existing files are never overwritten.
+	 */
 	async ensureStructure() {
 		for (const directories of [ROOT, BACKLOG, WORK, ARCHIVE]) {
 			if (!this.app.vault.getAbstractFileByPath(directories)) {
@@ -282,157 +315,18 @@ export default class TrackyPlugin extends Plugin {
 			await this.app.vault.create(TEMPLATE, TEMPLATE_CONTENT);
 		}
 
+		if (!this.app.vault.getAbstractFileByPath(ARCHIVE_BASE)) {
+			await this.app.vault.create(ARCHIVE_BASE, ARCHIVE_BASE_CONTENT);
+		}
+
 		await this.ensurePropertyTypes();
 	}
 
-    // ---------- Task parsing ----------
-	readTask(file: TFile): TrackyTask | null {
-        const cache = this.app.metadataCache.getFileCache(file);
-        const fm = cache?.frontmatter;
-
-        if (!fm) {
-			return null;
-		}
-
-		const get = (k: string) => fm[`tracky.${k}`] ?? fm.tracky?.[k];
-        const tags = (getAllTags(cache) || []).map((t) => t.toLowerCase());
-		const val = (v: unknown) => (v === undefined || v === null || v === "" ? "" : String(v));
-		const status = val(get("task-status"));
-
-		return {
-			file,
-			status,
-			priority: val(get("task-priority")),
-			date: val(get("task-mandatory-date")).slice(0, 10),
-			dow: val(get("task-mandatory-date")) ? toDayOfWeek(val(get("task-mandatory-date"))) : val(get("task-mandatory-dow")),
-			tags,
-			stage: getStage(status, tags),
-			description: val(get("task-description")), // Change "task-description" here if you want another key
-		};
-    }
-
-	filesIn(folderPath: string): TFile[] {
-        const folder = this.app.vault.getAbstractFileByPath(folderPath);
-        if (!(folder instanceof TFolder)) {
-			return [];
-		}
-
-		return folder.children.filter((file): file is TFile => file instanceof TFile && file.extension === "md");
-    }
-
-	getWorkTasks(): TrackyTask[] {
-		return this.filesIn(WORK)
-			.map((file) => this.readTask(file))
-			.filter((task): task is TrackyTask => task !== null && task.stage >= 0 && !task.tags.includes(TAG_ARCHIVE))
-			.filter((task): task is TrackyTask => task !== null && task.stage >= 0);
-	}
-
-    // ---------- Backlog -> Work-dir ----------
-    async processBacklog() {
-        for (const file of this.filesIn(BACKLOG)) {
-			await this.moveIfReady(file);
-		}
-    }
-
-	// TODO: How does the moving happen and in what time
-	async moveIfReady(file: TFile) {
-        const task = this.readTask(file);
-        if (!task) {
-			return;
-		}
-
-        const ready = STATUSES.includes(task.status) &&
-            (task.tags.includes(TAG_TODO) || task.tags.includes(TAG_PROGRESS));
-
-        if (ready) {
-			await this.safeMove(file, WORK);
-		}
-    }
-
-	async safeMove(file: TFile, folder: string): Promise<boolean> {
-		const destination = `${folder}/${file.name}`;
-		if (this.app.vault.getAbstractFileByPath(destination)) {
-			new Notice(`Tracky: "${file.name}" already exists in ${folder}, not moved.`);
-			return false;
-		}
-
-		await this.app.fileManager.renameFile(file, destination);
-		return true;
-	}
-
-	async archiveTask(file: TFile): Promise<void> {
-		if (!(await this.safeMove(file, ARCHIVE))) {
-			return;
-		}
-
-		await this.app.fileManager.processFrontMatter(file, (fm) => {
-			let tags: string[] = Array.isArray(fm.tags) ? fm.tags : fm.tags ? [String(fm.tags)] : [];
-
-			if (!tags.some((tag) => String(tag).replace(/^#/, "") === "tracky-task-archive")) {
-				tags.push("tracky-task-archive");
-			}
-			fm.tags = tags;
-		});
-	}
-
-	// ---------- Archive: every Sunday 23:00 ----------
-	lastScheduledArchive(now = new Date()) {
-		const date = new Date(now);
-		date.setHours(23, 0, 0, 0);
-		date.setDate(date.getDate() - date.getDay()); // Back to Sunday (getDay()==0)
-
-		if (date > now) {
-			date.setDate(date.getDate() - 7);
-		}
-		return date;
-	}
-
-	async checkArchive() {
-		const scheduled = this.lastScheduledArchive();
-		const data = (await this.loadData()) || {};
-		if (data.lastArchive && data.lastArchive >= scheduled.getTime()) {
-			return;
-		}
-
-		for (const file of this.filesIn(WORK)) {
-			const task = this.readTask(file);
-
-			// mtime guard: tasks finished after the scheduled run wait for the next Sunday
-			if (task &&
-				task.status === STATUS_DONE &&
-				task.tags.includes(TAG_DONE) &&
-				file.stat.mtime <= scheduled.getTime()) {
-				await this.archiveTask(file);
-			}
-		}
-
-		data.lastArchive = scheduled.getTime();
-		await this.saveData(data);
-		this.refreshViews();
-	}
-
-
-	// This method is used only for testing the archiving when is set to 3min
-	// async checkArchive() {
-	// 	const now = Date.now();
-	// 	const data = (await this.loadData()) || {};
-	// 	const wait = data.lastArchive ? now - data.lastArchive : Infinity;
-	// 	console.log("[Tracky] checkArchive tick, ms since last run:", wait);
-	// 	if (wait < 3 * 60 * 1000) return;
-	//
-	// 	for (const f of this.filesIn(WORK)) {
-	// 		const t = this.readTask(f);
-	// 		console.log("[Tracky] candidate:", f.name, t?.status, t?.tags);
-	// 		if (t && t.status === "Done" && t.tags.includes(TAG_DONE)) {
-	// 			console.log("[Tracky] archiving", f.name);
-	// 			await this.archiveTask(f);
-	// 		}
-	// 	}
-	// 	data.lastArchive = now;
-	// 	await this.saveData(data);
-	// 	this.refreshViews();
-	// }
-
+	/**
+	 * Registers Tracky's property types in Obsidian's types.json. Sets the type of each tracky.* property
+	 * the plugin uses (numbers, dates, and text). Other entries in types.json are kept. The file is written only
+	 * when a type is missing or different.
+	 */
 	async ensurePropertyTypes(): Promise<void> {
 		const path = `${this.app.vault.configDir}/types.json`;
 		let json: { types?: Record<string, string> } = {};
@@ -470,8 +364,186 @@ export default class TrackyPlugin extends Plugin {
 
 	}
 
-	// Keep 'tracky.task-mandatory-dow' consistent with 'task-mandatory-date'
-	async syncDow(file: TFile): Promise<void> {
+	/**
+	 * Reads a task's properties from its file's frontmatter and metadata cache.
+	 *
+	 * @param file The file to read.
+	 * @returns A TrackyTask, or null if the file has no frontmatter.
+	 */
+	readTask(file: TFile): TrackyTask | null {
+        const cache = this.app.metadataCache.getFileCache(file);
+        const fm = cache?.frontmatter;
+
+        if (!fm) {
+			return null;
+		}
+
+		const readProperty = (name: string) => fm[`tracky.${name}`] ?? fm.tracky?.[name];
+        const tags = (getAllTags(cache) || []).map((tag) => tag.toLowerCase());
+		const toText = (raw: unknown) => (raw === undefined || raw === null || raw === "" ? "" : String(raw));
+		const status = toText(readProperty("task-status"));
+		const mandatoryDate = toText(readProperty("task-mandatory-date"));
+
+		return new TrackyTask(file, {
+			status,
+			priority: toText(readProperty("task-priority")),
+			date: toText(readProperty("task-mandatory-date")).slice(0, 10),
+			dow: mandatoryDate ? toDayOfWeek(mandatoryDate) : toText(readProperty("task-mandatory-dow")),
+			tags,
+			stage: getStage(status, tags),
+			description: toText(readProperty("task-description")),
+		});
+    }
+
+	/**
+	 * Lists the Markdown files directly inside a folder.
+	 *
+	 * Subfolders are not searched, and non-Markdown files such as Archive.base are skipped. Returns an
+	 * empty list if the folder does not exist.
+	 *
+	 * @param folderPath The vault path of the folder. Example: "Tracky/Work-dir".
+	 * @returns The task files in that folder.
+	 */
+	listMarkdownFiles(folderPath: string): TFile[] {
+        const folder = this.app.vault.getAbstractFileByPath(folderPath);
+        if (!(folder instanceof TFolder)) {
+			return [];
+		}
+
+		return folder.children.filter((file): file is TFile => file instanceof TFile && file.extension === "md");
+    }
+
+	/**
+	 * Reads the tasks shown on the dashboard.
+	 *
+	 * Loads every Markdown file in Work-dir and keeps the ones that parse as valid tasks (They have a known status
+	 * and one of the tracky-task-* tags). Tasks tagged #tracky-task-archive are left out, even if they are still
+	 * in Work-dir.
+	 *
+	 * @returns The valid, non-archived tasks in Work-dir.
+	 */
+	getBoardTasks(): TrackyTask[] {
+		return this.listMarkdownFiles(WORK)
+			.map((file) => this.readTask(file))
+			.filter((task): task is TrackyTask => task !== null && task.stage >= 0 && !task.tags.includes(TAG_ARCHIVE));
+	}
+
+	/**
+	 * Moves a file to another folder unless a file with the same name is already there.
+	 *
+	 * If the destination already has a file with that name, nothing is moved and a notice is shown. Nothing
+	 * is overwritten.
+	 *
+	 * @param file The file to move.
+	 * @param folder The destination folder path. Example: "Tracky/Archive".
+	 * @returns True if the file was moved, false if a file with the same name already exists.
+	 */
+	async moveWithoutOverwrite(file: TFile, folder: string): Promise<boolean> {
+		const destination = `${folder}/${file.name}`;
+		if (this.app.vault.getAbstractFileByPath(destination)) {
+			new Notice(`Tracky: "${file.name}" already exists in ${folder}, not moved.`);
+			return false;
+		}
+
+		await this.app.fileManager.renameFile(file, destination);
+		return true;
+	}
+
+	/**
+	 * Moves finished tasks from Work-dir to Archive once per scheduled run.
+	 *
+	 * Runs on startup and then every minute. It returns early if it has already run for the
+	 * latest scheduled Sunday 23:00. Otherwise it archives each task that is Done, has the done tag,
+	 * and was last modified at or before that scheduled time. Tasks finished after the scheduled time
+	 * wait for the next run. It saves the scheduled time as lastArchive when it finishes.
+	 */
+	async checkArchive() {
+		const scheduled = this.lastScheduledArchive();
+		const data = (await this.loadData()) || {};
+		if (data.lastArchive && data.lastArchive >= scheduled.getTime()) {
+			return;
+		}
+
+		for (const file of this.listMarkdownFiles(WORK)) {
+			const task = this.readTask(file);
+
+			// mtime guard: tasks finished after the scheduled run wait for the next Sunday
+			if (task &&
+				task.status === STATUS_DONE &&
+				task.tags.includes(TAG_DONE) &&
+				file.stat.mtime <= scheduled.getTime()) {
+				await this.archiveTask(file);
+			}
+		}
+
+		data.lastArchive = scheduled.getTime();
+		await this.saveData(data);
+		this.refreshViews();
+	}
+
+	/**
+	 * Returns the most recent Sunday at 23:00 that is not after `now`.
+	 *
+	 * If it is Sunday before 23:00, the result is the previous Sunday, so the scheduled time is always in the past.
+	 */
+	lastScheduledArchive(now = new Date()) {
+		const date = new Date(now);
+		date.setHours(23, 0, 0, 0);
+		date.setDate(date.getDate() - date.getDay()); // Back to Sunday (getDay()==0)
+
+		if (date > now) {
+			date.setDate(date.getDate() - 7);
+		}
+		return date;
+	}
+
+	/**
+	 * Moves a task file to the Archive folder and adds the archive tag.
+	 *
+	 * The move is skipped if a file with the same name already exists in Archive, and
+	 * in that case the tag is not added. Other tags are kept.
+	 */
+	async archiveTask(file: TFile): Promise<void> {
+		if (!(await this.moveWithoutOverwrite(file, ARCHIVE))) {
+			return;
+		}
+
+		await this.app.fileManager.processFrontMatter(file, (fm) => {
+			let tags: string[] = Array.isArray(fm.tags) ? fm.tags : fm.tags ? [String(fm.tags)] : [];
+
+			if (!tags.some((tag) => String(tag).replace(/^#/, "") === "tracky-task-archive")) {
+				tags.push("tracky-task-archive");
+			}
+			fm.tags = tags;
+		});
+	}
+
+
+	// //This method is used only for testing the archiving when is set to 3min
+	// async checkArchive() {
+	// 	const now = Date.now();
+	// 	const data = (await this.loadData()) || {};
+	// 	const wait = data.lastArchive ? now - data.lastArchive : Infinity;
+	// 	console.log("[Tracky] checkArchive tick, ms since last run:", wait);
+	// 	if (wait < 3 * 60 * 1000) return;
+	//
+	// 	for (const file of this.filesIn(WORK)) {
+	// 		const task = this.readTask(file);
+	// 		console.log("[Tracky] candidate:", file.name, task?.status, task?.tags);
+	// 		if (task && task.status === "Done" && task.tags.includes(TAG_DONE)) {
+	// 			console.log("[Tracky] archiving", file.name);
+	// 			await this.archiveTask(file);
+	// 		}
+	// 	}
+	// 	data.lastArchive = now;
+	// 	await this.saveData(data);
+	// 	this.refreshViews();
+	// }
+
+	/**
+	 * Keeps 'tracky.task-mandatory-dow' in sync with 'tracky.task-mandatory-date'.
+	 */
+	async syncDayOfWeek(file: TFile): Promise<void> {
 		const cache = this.app.metadataCache.getFileCache(file);
 		const fm = cache?.frontmatter as Record<string, any> | undefined;
 
@@ -501,11 +573,22 @@ export default class TrackyPlugin extends Plugin {
 		});
 	}
 
-	async moveToColumn(file: TFile, stage: number): Promise<void> {
+	/**
+	 * Moves a task to a dashboard column by updating its status and tag.
+	 *
+	 * Runs when a card is dropped on a column. The column numbers are 0 = TO DO, 1 = IN PROGRESS, and 2 = DONE. It
+	 * sets the task's status to match the column, then replaces its tracky-task-* tag with the matching one. Other
+	 * tags are kept. Because the old tag is removed, a backlog task loses #tracky-task-backlog when you move it. Does
+	 * nothing if the column number is not 0, 1, or 2.
+	 *
+	 * @param file The task file to update.
+	 * @param stage The target column index (0, 1, or 2).
+	 */
+	async setTaskColumn(file: TFile, stage: number): Promise<void> {
 		const status = [STATUS_OPEN, STATUS_IN_PROGRESS, STATUS_DONE][stage];
-		const tag = ["tracky-task-to-do", "tracky-task-in-progress", "tracky-task-done"][stage];
+		const columnTag = ["tracky-task-to-do", "tracky-task-in-progress", "tracky-task-done"][stage];
 
-		if (!status || !tag) {
+		if (!status || !columnTag) {
 			return;
 		}
 
@@ -517,8 +600,8 @@ export default class TrackyPlugin extends Plugin {
 			}
 
 			let tags: string[] = Array.isArray(fm.tags) ? fm.tags : fm.tags ? [String(fm.tags)] : [];
-			tags = tags.filter((tag) => !String(tag).replace(/^#/, "").startsWith("tracky-task-"));
-			tags.push(tag);
+			tags = tags.filter((t) => !String(t).replace(/^#/, "").startsWith("tracky-task-"));
+			tags.push(columnTag);
 			fm.tags = tags;
 		});
 	}

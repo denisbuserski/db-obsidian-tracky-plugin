@@ -20,16 +20,17 @@ export const TAG_TODO = "#tracky-task-to-do";
 export const TAG_PROGRESS = "#tracky-task-in-progress";
 export const TAG_DONE = "#tracky-task-done";
 export const TAG_ARCHIVE = "#tracky-task-archive";
+export const TAG_BACKLOG = "#tracky-task-backlog"
 export const TAG_STAGE: Record<string, number> = {
 	[TAG_TODO]: 0,
 	[TAG_PROGRESS]: 1,
 	[TAG_DONE]: 2,
 };
 
-// Allowed values:
-//  priority: Low | Medium | High
-//  status:   Open | In_Progress | Done
-//  dow:      Mon | Tue | Wed | Thu | Fri | Sat | Sun
+// 	Allowed values:
+//  Priority: Low | Medium | High
+//  Status:   Open | In_Progress | Done
+//  DOW:      Mon | Tue | Wed | Thu | Fri | Sat | Sun
 export const TEMPLATE_CONTENT = `---
 tracky.task-priority: Low
 tracky.task-status: Open
@@ -39,7 +40,7 @@ tracky.task-description:
 tracky.task-mandatory-date:
 tracky.task-mandatory-dow:
 tags:
-  - tracky-task-to-do
+  - tracky-task-backlog
 ---
 #### Task
 
@@ -47,7 +48,29 @@ tags:
 #### Links
 `;
 
-export const TEMPLATE_PROPERTY_DOW = "";
+export const ARCHIVE_BASE = `${ARCHIVE}/Archive.base`;
+export const ARCHIVE_BASE_CONTENT = `filters:
+  and:
+    - file.inFolder("${ARCHIVE}")
+    - file.ext == "md"
+properties:
+  file.name:
+    displayName: Task name
+  note.tracky.days-planned:
+    displayName: Days planned
+  note.tracky.days-spent:
+    displayName: Days spent
+  note.tracky.task-description:
+    displayName: Description
+views:
+  - type: table
+    name: Archived tasks
+    order:
+      - file.name
+      - note.tracky.days-planned
+      - note.tracky.days-spent
+      - note.tracky.task-description
+`;
 
 export const COLUMNS = [
 	{ key: "Open", title: "TO DO" },
