@@ -473,30 +473,30 @@ export default class TrackyPlugin extends Plugin {
 	 * before that scheduled time. Tasks finished after the scheduled time wait for the next run. It saves the
 	 * scheduled time as lastArchive when it finishes.
 	 */
-	// async checkArchive() {
-	// 	const scheduled = this.lastScheduledArchive();
-	// 	const data = (await this.loadData()) || {};
-	// 	if (data.lastArchive && data.lastArchive >= scheduled.getTime()) {
-	// 		return;
-	// 	}
-	//
-	// 	for (const file of this.listMarkdownFiles(WORK)) {
-	// 		const task = this.readTask(file);
-	//
-	// 		// Skip tasks modified after the scheduled run. Any edit updates the file's modified time, so these tasks
-	// 		// are archived at the next scheduled run
-	// 		if (task &&
-	// 			task.status === STATUS_DONE &&
-	// 			task.tags.includes(TAG_DONE) &&
-	// 			file.stat.mtime <= scheduled.getTime()) {
-	// 			await this.archiveTask(file);
-	// 		}
-	// 	}
-	//
-	// 	data.lastArchive = scheduled.getTime();
-	// 	await this.saveData(data);
-	// 	this.refreshViews();
-	// }
+	async checkArchive() {
+		const scheduled = this.lastScheduledArchive();
+		const data = (await this.loadData()) || {};
+		if (data.lastArchive && data.lastArchive >= scheduled.getTime()) {
+			return;
+		}
+
+		for (const file of this.listMarkdownFiles(WORK)) {
+			const task = this.readTask(file);
+
+			// Skip tasks modified after the scheduled run. Any edit updates the file's modified time, so these tasks
+			// are archived at the next scheduled run
+			if (task &&
+				task.status === STATUS_DONE &&
+				task.tags.includes(TAG_DONE) &&
+				file.stat.mtime <= scheduled.getTime()) {
+				await this.archiveTask(file);
+			}
+		}
+
+		data.lastArchive = scheduled.getTime();
+		await this.saveData(data);
+		this.refreshViews();
+	}
 
 	/**
 	 * Returns the most recent Sunday at 23:00 that is not after `now`.
@@ -536,28 +536,28 @@ export default class TrackyPlugin extends Plugin {
 	}
 
 
-	//This method is used only for testing the archiving when is set to 3min
-	async checkArchive() {
-		const now = Date.now();
-		const data = (await this.loadData()) || {};
-		const wait = data.lastArchive ? now - data.lastArchive : Infinity;
-		console.log("[Tracky] checkArchive tick, ms since last run:", wait);
-		if (wait < 3 * 60 * 1000) {
-			return;
-		}
-
-		for (const file of this.listMarkdownFiles(WORK)) {
-			const task = this.readTask(file);
-			console.log("[Tracky] candidate:", file.name, task?.status, task?.tags);
-			if (task && task.status === "Done" && task.tags.includes(TAG_DONE)) {
-				console.log("[Tracky] archiving", file.name);
-				await this.archiveTask(file);
-			}
-		}
-		data.lastArchive = now;
-		await this.saveData(data);
-		this.refreshViews();
-	}
+	// //This method is used only for testing the archiving when is set to 3min
+	// async checkArchive() {
+	// 	const now = Date.now();
+	// 	const data = (await this.loadData()) || {};
+	// 	const wait = data.lastArchive ? now - data.lastArchive : Infinity;
+	// 	console.log("[Tracky] checkArchive tick, ms since last run:", wait);
+	// 	if (wait < 3 * 60 * 1000) {
+	// 		return;
+	// 	}
+	//
+	// 	for (const file of this.listMarkdownFiles(WORK)) {
+	// 		const task = this.readTask(file);
+	// 		console.log("[Tracky] candidate:", file.name, task?.status, task?.tags);
+	// 		if (task && task.status === "Done" && task.tags.includes(TAG_DONE)) {
+	// 			console.log("[Tracky] archiving", file.name);
+	// 			await this.archiveTask(file);
+	// 		}
+	// 	}
+	// 	data.lastArchive = now;
+	// 	await this.saveData(data);
+	// 	this.refreshViews();
+	// }
 
 	/**
 	 * Keeps 'tracky.task-mandatory-dow' in sync with 'tracky.task-mandatory-date'.
