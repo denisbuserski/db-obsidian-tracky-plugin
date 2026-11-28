@@ -5,8 +5,14 @@ export const ROOT = "Tracky";
 export const BACKLOG = `${ROOT}/Backlog`;
 export const WORK = `${ROOT}/Work-dir`;
 export const ARCHIVE = `${ROOT}/Archive`;
+
 export const TEMPLATE = `${ROOT}/TRACKY_TASK_TEMPLATE.md`;
-export const STATUSES = ["Open", "In_Progress", "Done"];
+
+// Statuses
+export const STATUS_OPEN = "Open";
+export const STATUS_IN_PROGRESS = "In_Progress";
+export const STATUS_DONE = "Done";
+export const STATUSES = [STATUS_OPEN, STATUS_IN_PROGRESS, STATUS_DONE];
 export const STATUS_STAGE: Record<string, number> = { Open: 0, In_Progress: 1, Done: 2 };
 
 // Tags
@@ -25,7 +31,7 @@ export const TAG_STAGE: Record<string, number> = {
 //  status:   Open | In_Progress | Done
 //  dow:      Mon | Tue | Wed | Thu | Fri | Sat | Sun
 export const TEMPLATE_CONTENT = `---
-tracky.task-priority: Medium
+tracky.task-priority: Low
 tracky.task-status: Open
 tracky.days-planned:
 tracky.days-spent:
@@ -40,6 +46,8 @@ tags:
 ---
 #### Links
 `;
+
+export const TEMPLATE_PROPERTY_DOW = "";
 
 export const COLUMNS = [
 	{ key: "Open", title: "TO DO" },
